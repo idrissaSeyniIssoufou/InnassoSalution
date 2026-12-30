@@ -1,0 +1,22 @@
+spring:
+  application.name: innasso-api
+  datasource:
+    url: ${INNASSO_DB_URL}
+    username: ${INNASSO_DB_USER}
+    password: ${INNASSO_DB_PASSWORD}
+  mvc.problemdetails.enabled: true
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+management.endpoints.web.exposure.include: health
+innasso:
+  # Clé de signature des jetons : 32 caractères au minimum, jamais dans le dépôt.
+  jwt-secret: ${INNASSO_JWT_SECRET}
+  token-days: 30
+  # Passerelle SMS. « log » écrit le code dans le journal : développement seulement.
+  sms: ${INNASSO_SMS:}
+  # Numéro du premier administrateur, créé au démarrage s'il n'existe pas.
+  admin-phone: ${INNASSO_ADMIN_PHONE:}
+  # Adresses autorisées à appeler l'API depuis un navigateur (site web, back-office).
+  web-origins: ${INNASSO_WEB_ORIGINS:}
+  zone: Africa/Niamey

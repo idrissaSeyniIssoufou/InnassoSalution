@@ -1,0 +1,180 @@
+package com.innasso.api;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
+import java.security.Principal;
+import java.time.OffsetDateTime;
+import java.util.List;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+/** Back-office (A01, A02, A05, A06). L'accès est réservé au rôle ADMIN dans SecurityConfig. */
+@RestController
+@RequestMapping("/api/v1/admin")
+@ResponseStatus(HttpStatus.OK)
+class AdminController {
+    record PendingProvider(long id, String firstName, String lastName, String phone, String headline, String verificationLevel,
+                           String categories, OffsetDateTime createdAt) {}
+    record PendingPayment(long id, String reference, long amount, String title, String clientName, String clientPhone, OffsetDateTime createdAt) {}
+    record PendingWithdrawal(long id, long amount, String mobileMoneyPhone, String providerName, OffsetDateTime requestedAt) {}
+    record OpenDispute(long id, long bookingId, String title, String reason, String description, String openedBy, OffsetDateTime openedAt) {}
+
+    /** reason est obligatoire en cas de refus ou de suspension. */
+    record Decision(@NotNull Boolean approved, @Size(max = 500) String reason) {}
+    record Resolution(@NotBlank @Size(max = 4000) String resolution) {}
+    record Rate(@NotNull @DecimalMin("0") @DecimalMax("100") @Digits(integer = 3, fraction = 2) BigDecimal rate) {}
+    private record PaymentRow(long id, long bookingId, long clientId, long providerId, long amount) {}
+    private record DisputeRow(long clientId, long providerId, String title) {}
+
+    private final JdbcClient db;
+    private final Notifier notifier;
+
+    AdminController(JdbcClient db, Notifier notifier) {
+        this.db = db;
+        this.notifier = notifier;
+    }
+
+    @GetMapping("/providers/pending")
+    List<PendingProvider> pendingProviders() {
+        return db.sql("""
+                SELECT u.id, u.first_name, u.last_name, u.phone, p.headline, p.verification_level, p.created_at,
+                       (SELECT string_agg(c.name, ', ' ORDER BY c.name) FROM provider_categories pc JOIN service_categories c ON c.id = pc.category_id
+                        WHERE pc.provider_id = u.id) AS categories
+                FROM provider_profiles p JOIN users u ON u.id = p.user_id WHERE p.verification_status = 'PENDING' ORDER BY p.id LIMIT 100""")
+                .query(PendingProvider.class).list();
+    }
+
+    @PostMapping("/providers/{id}/verification")
+    @Transactional
+    void verify(Principal me, @PathVariable long id, @Valid @RequestBody Decision d) {
+        requireReason(d);
+        if (db.sql("UPDATE provider_profiles SET verification_status = :s, rejection_reason = :r, updated_at = now() WHERE user_id = :id AND verification_status = 'PENDING'")
+                .param("s", d.approved() ? "APPROVED" : "REJECTED").param("r", d.approved() ? null : d.reason()).param("id", id).update() == 0) {
+            throw ApiException.conflict("Ce dossier n'est plus en attente.");
+        }
+        audit(me, d.approved() ? "PROVIDER_APPROVED" : "PROVIDER_REJECTED", "users", id, d.reason());
+        notifier.notify(id, "VERIFICATION", d.approved() ? "Profil validé" : "Dossier à corriger",
+                d.approved() ? "Vous recevez maintenant les demandes de votre zone." : d.reason());
+    }
+
+    /** approved = true réactive le compte, false le suspend. */
+    @PostMapping("/users/{id}/status")
+    @Transactional
+    void userStatus(Principal me, @PathVariable long id, @Valid @RequestBody Decision d) {
+        requireReason(d);
+        if (id == Long.parseLong(me.getName())) throw ApiException.conflict("Vous ne pouvez pas suspendre votre propre compte.");
+        if (db.sql("UPDATE users SET status = :s, updated_at = now() WHERE id = :id").param("s", d.approved() ? "ACTIVE" : "SUSPENDED").param("id", id).update() == 0) {
+            throw ApiException.notFound("Compte introuvable.");
+        }
+        audit(me, d.approved() ? "USER_REACTIVATED" : "USER_SUSPENDED", "users", id, d.reason());
+    }
+
+    @GetMapping("/payments/pending")
+    List<PendingPayment> pendingPayments() {
+        return db.sql("""
+                SELECT t.id, t.reference, t.amount, b.title, u.first_name || ' ' || u.last_name AS client_name, u.phone AS client_phone, t.created_at
+                FROM transactions t JOIN bookings b ON b.id = t.booking_id JOIN users u ON u.id = t.client_id
+                WHERE t.status = 'PENDING' AND t.payment_method = 'MOBILE_MONEY' ORDER BY t.id LIMIT 100""").query(PendingPayment.class).list();
+    }
+
+    /** Confirmation à la main d'un paiement mobile money, en attendant le branchement de l'agrégateur. */
+    @PostMapping("/payments/{id}/confirmation")
+    @Transactional
+    void confirmPayment(Principal me, @PathVariable long id, @Valid @RequestBody Decision d) {
+        requireReason(d);
+        var bookingId = db.sql("SELECT booking_id FROM transactions WHERE id = :id").param("id", id).query(Long.class).optional()
+                .orElseThrow(() -> ApiException.notFound("Paiement introuvable."));
+        // Même ordre de verrou que le reste de l'API : la mission d'abord, le paiement ensuite.
+        db.sql("SELECT id FROM bookings WHERE id = :b FOR UPDATE").param("b", bookingId).query(Long.class).single();
+        if (d.approved()) PaymentController.requireNoDispute(db, bookingId);
+        var t = db.sql("""
+                UPDATE transactions SET status = :s, paid_at = CASE WHEN :s = 'CONFIRMED' THEN now() END
+                WHERE id = :id AND status = 'PENDING' AND payment_method = 'MOBILE_MONEY'
+                RETURNING id, booking_id, client_id, provider_id, amount""")
+                .param("s", d.approved() ? "CONFIRMED" : "FAILED").param("id", id).query(PaymentRow.class).optional()
+                .orElseThrow(() -> ApiException.conflict("Ce paiement n'est plus en attente."));
+        audit(me, d.approved() ? "PAYMENT_CONFIRMED" : "PAYMENT_FAILED", "transactions", id, d.reason());
+        if (d.approved()) {
+            notifier.notify(t.clientId(), "PAYMENT_CONFIRMED", "Paiement confirmé", "Votre paiement de " + t.amount() + " FCFA est confirmé.");
+            notifier.notify(t.providerId(), "PAYMENT_CONFIRMED", "Paiement reçu", "Un paiement de " + t.amount() + " FCFA est confirmé.");
+        } else {
+            notifier.notify(t.clientId(), "PAYMENT_FAILED", "Paiement échoué", d.reason());
+        }
+    }
+
+    @GetMapping("/withdrawals/pending")
+    List<PendingWithdrawal> pendingWithdrawals() {
+        return db.sql("""
+                SELECT r.id, r.amount, r.mobile_money_phone, u.first_name || ' ' || u.last_name AS provider_name, r.requested_at
+                FROM withdrawals r JOIN wallets w ON w.id = r.wallet_id JOIN users u ON u.id = w.provider_id
+                WHERE r.status = 'REQUESTED' ORDER BY r.id LIMIT 100""").query(PendingWithdrawal.class).list();
+    }
+
+    @PostMapping("/withdrawals/{id}/processing")
+    @Transactional
+    void processWithdrawal(Principal me, @PathVariable long id, @Valid @RequestBody Decision d) {
+        requireReason(d);
+        var provider = db.sql("""
+                UPDATE withdrawals r SET status = :s, processed_at = now(), processed_by = :me FROM wallets w
+                WHERE r.id = :id AND r.status = 'REQUESTED' AND w.id = r.wallet_id RETURNING w.provider_id""")
+                .param("s", d.approved() ? "PROCESSED" : "REJECTED").param("me", Long.valueOf(me.getName())).param("id", id)
+                .query(Long.class).optional().orElseThrow(() -> ApiException.conflict("Ce retrait est déjà traité."));
+        notifier.notify(provider, "WITHDRAWAL", d.approved() ? "Retrait envoyé" : "Retrait refusé",
+                d.approved() ? "Votre argent est envoyé sur votre compte mobile money." : d.reason());
+    }
+
+    @GetMapping("/disputes/open")
+    List<OpenDispute> openDisputes() {
+        return db.sql("""
+                SELECT d.id, d.booking_id, b.title, d.reason, d.description, u.first_name || ' ' || u.last_name AS opened_by, d.opened_at
+                FROM disputes d JOIN bookings b ON b.id = d.booking_id JOIN users u ON u.id = d.opened_by
+                WHERE d.status IN ('OPEN','UNDER_REVIEW') ORDER BY d.id LIMIT 100""").query(OpenDispute.class).list();
+    }
+
+    @PostMapping("/disputes/{id}/resolution")
+    @Transactional
+    void resolve(Principal me, @PathVariable long id, @Valid @RequestBody Resolution r) {
+        var b = db.sql("""
+                UPDATE disputes d SET status = 'RESOLVED', resolution = :r, handled_by = :me, closed_at = now() FROM bookings b
+                WHERE d.id = :id AND d.status IN ('OPEN','UNDER_REVIEW') AND b.id = d.booking_id RETURNING b.client_id, b.provider_id, b.title""")
+                .param("r", r.resolution()).param("me", Long.valueOf(me.getName())).param("id", id).query(DisputeRow.class).optional()
+                .orElseThrow(() -> ApiException.conflict("Ce litige est déjà clos."));
+        audit(me, "DISPUTE_RESOLVED", "disputes", id, r.resolution());
+        for (var user : List.of(b.clientId(), b.providerId())) {
+            notifier.notify(user, "DISPUTE_RESOLVED", "Problème réglé", "« " + b.title() + " » : " + r.resolution());
+        }
+    }
+
+    /** S'applique aux prochains paiements ; ceux déjà enregistrés gardent leur taux. */
+    @PutMapping("/settings/commission-rate")
+    @Transactional
+    void commissionRate(Principal me, @Valid @RequestBody Rate r) {
+        db.sql("UPDATE platform_settings SET value = :v, updated_by = :me, updated_at = now() WHERE setting_key = 'commission_rate'")
+                .param("v", r.rate().toPlainString()).param("me", Long.valueOf(me.getName())).update();
+        audit(me, "COMMISSION_RATE_CHANGED", "platform_settings", null, r.rate().toPlainString());
+    }
+
+    private static void requireReason(Decision d) {
+        if (!d.approved() && (d.reason() == null || d.reason().isBlank())) throw ApiException.invalid("Indiquez le motif.");
+    }
+
+    private void audit(Principal me, String action, String entity, Long entityId, String detail) {
+        db.sql("INSERT INTO audit_logs(user_id, action, entity_type, entity_id, new_values) VALUES (:u, :a, :t, :id, jsonb_build_object('detail', cast(:d AS text)))")
+                .param("u", Long.valueOf(me.getName())).param("a", action).param("t", entity).param("id", entityId).param("d", detail).update();
+    }
+}

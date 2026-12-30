@@ -1,0 +1,30 @@
+# Environnement de développement. Ne pas utiliser tel quel en production :
+# mots de passe d'exemple, et codes SMS écrits dans le journal.
+services:
+  db:
+    image: postgis/postgis:16-3.5
+    environment:
+      POSTGRES_DB: innasso
+      POSTGRES_USER: innasso
+      POSTGRES_PASSWORD: innasso
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U innasso"]
+      interval: 3s
+      retries: 20
+  api:
+    build: backend
+    environment:
+      INNASSO_DB_URL: jdbc:postgresql://db:5432/innasso
+      INNASSO_DB_USER: innasso
+      INNASSO_DB_PASSWORD: innasso
+      INNASSO_JWT_SECRET: developpement-seulement-a-remplacer-0123456789
+      INNASSO_SMS: log
+      INNASSO_ADMIN_PHONE: "+22790000000"
+      INNASSO_WEB_ORIGINS: http://localhost:4200
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+volumes:
+  db:

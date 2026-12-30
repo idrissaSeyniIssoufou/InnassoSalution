@@ -27,12 +27,12 @@ class CatalogController {
     @GetMapping("/api/v1/categories")
     List<Category> categories() {
         var fields = db.sql("SELECT id, category_id, label, field_type, is_required, options::text AS options FROM category_fields ORDER BY sort_order, id")
-                .query(FieldRow.class).stream().collect(Collectors.groupingBy(FieldRow::categoryId));
+                .query(FieldRow.class).list().stream().collect(Collectors.groupingBy(FieldRow::categoryId));
         return db.sql("""
                 SELECT c.id, c.code, c.name, c.description, p.name AS family, c.verification_level
                 FROM service_categories c JOIN service_categories p ON p.id = c.parent_id
                 WHERE c.is_active AND p.is_active ORDER BY p.sort_order, c.sort_order""")
-                .query(CategoryRow.class).stream()
+                .query(CategoryRow.class).list().stream()
                 .map(c -> new Category(c.code(), c.name(), c.description(), c.family(), c.verificationLevel(),
                         fields.getOrDefault(c.id(), List.of()).stream().map(this::field).toList()))
                 .toList();

@@ -2,6 +2,7 @@ package com.innasso.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zaxxer.hikari.HikariDataSource;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -19,6 +20,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -72,6 +74,7 @@ class ApiTest {
 
     @Value("${local.server.port}") int port;
     @Autowired JdbcClient db;
+    @Autowired HikariDataSource pool;
     private final HttpClient http = HttpClient.newHttpClient();
     private final JsonMapper json = JsonMapper.shared();
     private User admin;
@@ -80,6 +83,13 @@ class ApiTest {
     void admin() {
         db.sql("DELETE FROM login_codes").update();
         admin = login(ADMIN, null);
+    }
+
+    /** Une connexion non rendue finit par bloquer toute l'API. */
+    @AfterEach
+    void connexionsRendues() throws InterruptedException {
+        for (int i = 0; i < 40 && pool.getHikariPoolMXBean().getActiveConnections() > 0; i++) Thread.sleep(50);
+        assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
     }
 
     // --- Parcours ---------------------------------------------------------
@@ -242,6 +252,7 @@ class ApiTest {
         var saved = put("/me/provider", pro, profile("MECANICIEN", "NOUNOU"));
         assertThat(saved.body().get("verificationStatus").asString()).isEqualTo("PENDING");
         assertThat(saved.body().get("verificationLevel").asString()).isEqualTo("ENHANCED");
+        assertThat(saved.body().get("commissionRate").asInt()).isEqualTo(15);
         assertThat(put("/me/provider", pro, profile("PILOTE")).status()).isEqualTo(400);
     }
 

@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
 import java.security.Principal;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -52,7 +53,7 @@ class ProviderController {
     record Profile(String headline, String bio, Integer experienceYears, Long hourlyRate, String interventionZone,
                    int interventionRadiusKm, String verificationLevel, String verificationStatus, String rejectionReason,
                    boolean acceptsNewRequests, List<String> categories, List<ServicePackage> packages, List<Slot> availability,
-                   List<PortfolioItem> portfolio) {}
+                   List<PortfolioItem> portfolio, BigDecimal commissionRate) {}
     private record ProfileRow(String headline, String bio, Integer experienceYears, Long hourlyRate, String interventionZone,
                               int interventionRadiusKm, String verificationLevel, String verificationStatus,
                               String rejectionReason, boolean acceptsNewRequests) {}
@@ -135,7 +136,8 @@ class ProviderController {
                 .param("id", id).query(ProfileRow.class).optional().orElseThrow(() -> ApiException.notFound("Profil à créer."));
         return new Profile(p.headline(), p.bio(), p.experienceYears(), p.hourlyRate(), p.interventionZone(), p.interventionRadiusKm(),
                 p.verificationLevel(), p.verificationStatus(), p.rejectionReason(), p.acceptsNewRequests(),
-                categories(id), packages(id), slots(id), portfolio(id));
+                categories(id), packages(id), slots(id), portfolio(id),
+                new BigDecimal(db.sql("SELECT value FROM platform_settings WHERE setting_key = 'commission_rate'").query(String.class).single()));
     }
 
     @PutMapping("/me/provider")

@@ -14,6 +14,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.UUID;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.boot.ApplicationArguments;
@@ -54,7 +55,7 @@ class AuthController implements ApplicationRunner {
     record Session(String token, User user) {}
 
     record User(long id, String phone, String email, String firstName, String lastName, String role,
-                String address, String district, String city, Double latitude, Double longitude) {}
+                String address, String district, String city, Double latitude, Double longitude, UUID avatarFileId) {}
 
     record UserUpdate(@NotBlank @Size(max = 100) String firstName, @NotBlank @Size(max = 100) String lastName,
                       @Email @Size(max = 150) String email, @Size(max = 300) String address,
@@ -162,7 +163,7 @@ class AuthController implements ApplicationRunner {
     }
 
     private User user(long id) {
-        return db.sql("SELECT id, phone, email, first_name, last_name, role, address, district, city, latitude, longitude FROM users WHERE id = :id")
+        return db.sql("SELECT id, phone, email, first_name, last_name, role, address, district, city, latitude, longitude, avatar_file_id FROM users WHERE id = :id")
                 .param("id", id).query(User.class).single();
     }
 

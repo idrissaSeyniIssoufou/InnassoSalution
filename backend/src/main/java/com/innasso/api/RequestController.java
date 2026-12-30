@@ -64,7 +64,7 @@ class RequestController {
     private record QuoteRow(long id, long requestId, long providerId, String status) {}
 
     /** Demandes ouvertes qu'un prestataire vérifié peut voir : son métier, et sa zone (ou sa ville si une position manque). */
-    private static final String VISIBLE = """
+    static final String VISIBLE = """
             FROM service_requests r
             JOIN users u ON u.id = :me
             JOIN provider_profiles p ON p.user_id = u.id AND p.verification_status = 'APPROVED' AND p.accepts_new_requests

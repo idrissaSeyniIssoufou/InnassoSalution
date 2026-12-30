@@ -1,5 +1,6 @@
 package com.innasso.api;
 
+import com.innasso.api.FileController.PortfolioItem;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -15,6 +16,7 @@ import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,13 +36,14 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 class ProviderController {
     record Card(long id, String firstName, String lastName, String headline, String district, String city,
-                double averageRating, int reviewsCount, Long hourlyRate, Double distanceKm, boolean availableToday) {}
+                double averageRating, int reviewsCount, Long hourlyRate, Double distanceKm, boolean availableToday, UUID avatarFileId) {}
 
     record Details(long id, String firstName, String lastName, String headline, String bio, Integer experienceYears,
                    Long hourlyRate, String district, String city, double averageRating, int reviewsCount,
-                   List<String> categories, List<ServicePackage> packages, List<Slot> availability, List<ReviewView> reviews) {}
+                   UUID avatarFileId, List<String> categories, List<ServicePackage> packages, List<Slot> availability,
+                   List<PortfolioItem> portfolio, List<ReviewView> reviews) {}
     private record Head(long id, String firstName, String lastName, String headline, String bio, Integer experienceYears,
-                        Long hourlyRate, String district, String city, double averageRating, int reviewsCount) {}
+                        Long hourlyRate, String district, String city, double averageRating, int reviewsCount, UUID avatarFileId) {}
 
     record ServicePackage(long id, String category, String name, long price, int durationMinutes) {}
     record ReviewView(String firstName, int rating, String comment, OffsetDateTime createdAt) {}
@@ -48,7 +51,8 @@ class ProviderController {
 
     record Profile(String headline, String bio, Integer experienceYears, Long hourlyRate, String interventionZone,
                    int interventionRadiusKm, String verificationLevel, String verificationStatus, String rejectionReason,
-                   boolean acceptsNewRequests, List<String> categories, List<ServicePackage> packages, List<Slot> availability) {}
+                   boolean acceptsNewRequests, List<String> categories, List<ServicePackage> packages, List<Slot> availability,
+                   List<PortfolioItem> portfolio) {}
     private record ProfileRow(String headline, String bio, Integer experienceYears, Long hourlyRate, String interventionZone,
                               int interventionRadiusKm, String verificationLevel, String verificationStatus,
                               String rejectionReason, boolean acceptsNewRequests) {}
@@ -83,7 +87,7 @@ class ProviderController {
                 SELECT * FROM (
                   SELECT u.id, u.first_name, u.last_name, p.headline, u.district, u.city, p.average_rating, p.reviews_count, p.hourly_rate,
                          round((ST_Distance(u.location, ST_SetSRID(ST_MakePoint(cast(:lng AS float8), cast(:lat AS float8)), 4326)::geography) / 1000)::numeric, 1) AS distance_km,
-                         EXISTS (SELECT 1 FROM provider_availability a WHERE a.provider_id = u.id AND a.is_available AND a.weekday = :today) AS available_today
+                         EXISTS (SELECT 1 FROM provider_availability a WHERE a.provider_id = u.id AND a.is_available AND a.weekday = :today) AS available_today, u.avatar_file_id
                   FROM users u JOIN provider_profiles p ON p.user_id = u.id
                   WHERE u.status = 'ACTIVE' AND p.verification_status = 'APPROVED' AND p.accepts_new_requests
                     AND (cast(:category AS text) IS NULL OR EXISTS (
@@ -108,7 +112,7 @@ class ProviderController {
     Details details(@PathVariable long id) {
         var h = db.sql("""
                 SELECT u.id, u.first_name, u.last_name, p.headline, p.bio, p.experience_years, p.hourly_rate, u.district, u.city,
-                       p.average_rating, p.reviews_count
+                       p.average_rating, p.reviews_count, u.avatar_file_id
                 FROM users u JOIN provider_profiles p ON p.user_id = u.id
                 WHERE u.id = :id AND u.status = 'ACTIVE' AND p.verification_status = 'APPROVED'""")
                 .param("id", id).query(Head.class).optional().orElseThrow(() -> ApiException.notFound("Prestataire introuvable."));
@@ -117,7 +121,8 @@ class ProviderController {
                 WHERE r.provider_id = :id AND r.is_visible ORDER BY r.id DESC LIMIT 20""")
                 .param("id", id).query(ReviewView.class).list();
         return new Details(h.id(), h.firstName(), h.lastName(), h.headline(), h.bio(), h.experienceYears(), h.hourlyRate(),
-                h.district(), h.city(), h.averageRating(), h.reviewsCount(), categories(id), packages(id), slots(id), reviews);
+                h.district(), h.city(), h.averageRating(), h.reviewsCount(), h.avatarFileId(), categories(id), packages(id), slots(id),
+                portfolio(id), reviews);
     }
 
     @GetMapping("/me/provider")
@@ -130,7 +135,7 @@ class ProviderController {
                 .param("id", id).query(ProfileRow.class).optional().orElseThrow(() -> ApiException.notFound("Profil à créer."));
         return new Profile(p.headline(), p.bio(), p.experienceYears(), p.hourlyRate(), p.interventionZone(), p.interventionRadiusKm(),
                 p.verificationLevel(), p.verificationStatus(), p.rejectionReason(), p.acceptsNewRequests(),
-                categories(id), packages(id), slots(id));
+                categories(id), packages(id), slots(id), portfolio(id));
     }
 
     @PutMapping("/me/provider")
@@ -227,6 +232,11 @@ class ProviderController {
                 SELECT s.id, c.code AS category, s.name, s.price, s.duration_minutes
                 FROM service_packages s JOIN service_categories c ON c.id = s.category_id
                 WHERE s.provider_id = :id AND s.is_active ORDER BY s.id""").param("id", id).query(ServicePackage.class).list();
+    }
+
+    private List<PortfolioItem> portfolio(long id) {
+        return db.sql("SELECT id, file_id, caption FROM provider_portfolio WHERE provider_id = :id ORDER BY id DESC")
+                .param("id", id).query(PortfolioItem.class).list();
     }
 
     private List<Slot> slots(long id) {

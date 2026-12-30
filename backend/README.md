@@ -33,6 +33,7 @@ Un autre serveur : `INNASSO_TEST_DB_SERVER`, `INNASSO_TEST_DB_USER`, `INNASSO_TE
 |---|---|
 | `INNASSO_DB_URL`, `INNASSO_DB_USER`, `INNASSO_DB_PASSWORD` | Base de données. L'utilisateur doit pouvoir créer les extensions `postgis` et `btree_gist`, ou elles doivent déjà exister. |
 | `INNASSO_JWT_SECRET` | Clé des jetons, 32 caractères au minimum, secrète. |
+| `INNASSO_FILES_DIR` | Dossier des photos et justificatifs (`/files` dans l'image Docker). À sauvegarder avec la base, sur un disque chiffré. |
 | `INNASSO_SMS` | `log` en développement. En production, implémenter `SmsSender` ; sans elle, l'API refuse de démarrer. |
 | `INNASSO_ADMIN_PHONE` | Numéro du premier administrateur. |
 | `INNASSO_WEB_ORIGINS` | Adresses du site et du back-office, séparées par des virgules. |
@@ -47,6 +48,7 @@ Un autre serveur : `INNASSO_TEST_DB_SERVER`, `INNASSO_TEST_DB_USER`, `INNASSO_TE
 | `login_codes`, pas de `users.password_hash` | Connexion par code SMS (C01), sans mot de passe. |
 | `service_categories.verification_level` | Le niveau de vérification dépend du métier (6.3). |
 | `district`, `service_mode`, `quotes.available_at`, `intervention_radius_km` | Présents dans les maquettes. |
+| `stored_files`, `dispute_attachments`, et des `*_file_id` à la place des `*_url` | Chaque fichier a un propriétaire et des lecteurs contrôlés. |
 | Montants sans décimales, dates avec fuseau horaire | Le FCFA n'a pas de centimes. |
 
 ## Règles à connaître
@@ -54,11 +56,15 @@ Un autre serveur : `INNASSO_TEST_DB_SERVER`, `INNASSO_TEST_DB_USER`, `INNASSO_TE
 - L'adresse exacte du client n'est transmise qu'au prestataire choisi.
 - Ajouter un métier relance la vérification du prestataire.
 - Le prestataire confirme avoir reçu les espèces ; un administrateur confirme le mobile money, en attendant l'agrégateur.
+- Fichiers : JPEG ou PNG, et PDF pour les justificatifs, 10 Mo au plus. Les images sont réencodées, ce qui retire leur position GPS. Les PDF sont gardés tels quels.
+- Portraits et réalisations sont publics. Un justificatif n'est lisible que par son propriétaire et l'administration, et chaque lecture par un administrateur est journalisée.
+- Un prestataire n'est validé que si les pièces de son niveau sont présentes : identité ; plus domicile et référence (renforcé) ; plus diplôme ou attestation (professionnel).
 - Un litige ouvert bloque le paiement mobile money.
 - Un remboursement après confirmation est refusé par la base : la règle reste à définir.
 
 ## Pas encore fait
 
-Dépôt de fichiers (justificatifs, photos), passerelle SMS, agrégateur mobile money, notifications push,
+Passerelle SMS, agrégateur mobile money, notifications push,
 suppression de compte, gestion du catalogue et indicateurs du back-office, limite globale d'envoi des SMS.
+Les fichiers sont sur le disque du serveur ; pour plusieurs serveurs, passer `FileStore` à un stockage compatible S3.
 Les tables des fonctions V2 (favoris, abonnements, mises en avant) existent, sans API.

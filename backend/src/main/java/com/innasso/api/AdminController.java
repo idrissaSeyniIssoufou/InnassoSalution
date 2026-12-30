@@ -1,5 +1,6 @@
 package com.innasso.api;
 
+import com.innasso.api.FileController.Document;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
@@ -11,6 +12,7 @@ import java.math.BigDecimal;
 import java.security.Principal;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,6 +61,12 @@ class AdminController {
                 .query(PendingProvider.class).list();
     }
 
+    @GetMapping("/providers/{id}/documents")
+    List<Document> documents(@PathVariable long id) {
+        return db.sql(FileController.DOCUMENTS).param("p", id).query(Document.class).list();
+    }
+
+    /** Approuver ou refuser le dossier tranche aussi les documents en attente. */
     @PostMapping("/providers/{id}/verification")
     @Transactional
     void verify(Principal me, @PathVariable long id, @Valid @RequestBody Decision d) {
@@ -67,6 +75,12 @@ class AdminController {
                 .param("s", d.approved() ? "APPROVED" : "REJECTED").param("r", d.approved() ? null : d.reason()).param("id", id).update() == 0) {
             throw ApiException.conflict("Ce dossier n'est plus en attente.");
         }
+        if (d.approved()) requireDocuments(id);
+        db.sql("""
+                UPDATE provider_documents SET status = :s, rejection_reason = :r, reviewed_by = :me, reviewed_at = now()
+                WHERE provider_id = :id AND status = 'PENDING'""")
+                .param("s", d.approved() ? "APPROVED" : "REJECTED").param("r", d.approved() ? null : d.reason())
+                .param("me", Long.valueOf(me.getName())).param("id", id).update();
         audit(me, d.approved() ? "PROVIDER_APPROVED" : "PROVIDER_REJECTED", "users", id, d.reason());
         notifier.notify(id, "VERIFICATION", d.approved() ? "Profil validé" : "Dossier à corriger",
                 d.approved() ? "Vous recevez maintenant les demandes de votre zone." : d.reason());
@@ -146,6 +160,11 @@ class AdminController {
                 WHERE d.status IN ('OPEN','UNDER_REVIEW') ORDER BY d.id LIMIT 100""").query(OpenDispute.class).list();
     }
 
+    @GetMapping("/disputes/{id}/photos")
+    List<UUID> disputePhotos(@PathVariable long id) {
+        return db.sql("SELECT file_id FROM dispute_attachments WHERE dispute_id = :id ORDER BY id").param("id", id).query(UUID.class).list();
+    }
+
     @PostMapping("/disputes/{id}/resolution")
     @Transactional
     void resolve(Principal me, @PathVariable long id, @Valid @RequestBody Resolution r) {
@@ -167,6 +186,22 @@ class AdminController {
         db.sql("UPDATE platform_settings SET value = :v, updated_by = :me, updated_at = now() WHERE setting_key = 'commission_rate'")
                 .param("v", r.rate().toPlainString()).param("me", Long.valueOf(me.getName())).update();
         audit(me, "COMMISSION_RATE_CHANGED", "platform_settings", null, r.rate().toPlainString());
+    }
+
+    /** Pièces exigées par niveau (cahier des charges, 6.3), cumulées si les métiers relèvent de plusieurs niveaux. */
+    private void requireDocuments(long provider) {
+        var levels = db.sql("SELECT DISTINCT c.verification_level FROM provider_categories pc JOIN service_categories c ON c.id = pc.category_id WHERE pc.provider_id = :p")
+                .param("p", provider).query(String.class).list();
+        var given = db.sql("SELECT DISTINCT document_type FROM provider_documents WHERE provider_id = :p AND status <> 'REJECTED'")
+                .param("p", provider).query(String.class).list();
+        var missing = new java.util.ArrayList<String>();
+        if (!given.contains("ID_CARD")) missing.add("pièce d'identité");
+        if (levels.contains("ENHANCED")) {
+            if (!given.contains("PROOF_OF_ADDRESS")) missing.add("justificatif de domicile");
+            if (!given.contains("REFERENCE")) missing.add("référence");
+        }
+        if (levels.contains("PROFESSIONAL") && !given.contains("DIPLOMA") && !given.contains("CERTIFICATE")) missing.add("diplôme ou attestation");
+        if (!missing.isEmpty()) throw ApiException.conflict("Dossier incomplet : " + String.join(", ", missing) + ".");
     }
 
     private static void requireReason(Decision d) {

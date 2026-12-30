@@ -13,6 +13,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 @RestControllerAdvice
@@ -24,11 +26,23 @@ class ErrorHandler extends ResponseEntityExceptionHandler {
         return ProblemDetail.forStatusAndDetail(e.status, e.getMessage());
     }
 
+    @ExceptionHandler
+    ProblemDetail multipart(MultipartException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Envoi de fichier incomplet. Réessayez.");
+    }
+
     /** Dernier filet : une contrainte de la base a refusé l'écriture (deux actions simultanées, par exemple). */
     @ExceptionHandler
     ProblemDetail integrity(DataIntegrityViolationException e) {
         log.warn("Écriture refusée par la base : {}", e.getMostSpecificCause().getMessage());
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Cette action n'est plus possible. Actualisez la page.");
+    }
+
+    @Override
+    protected ResponseEntity<Object> handleMaxUploadSizeExceededException(MaxUploadSizeExceededException e, HttpHeaders headers,
+                                                                          HttpStatusCode status, WebRequest request) {
+        return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
+                .body(ProblemDetail.forStatusAndDetail(HttpStatus.CONTENT_TOO_LARGE, "Fichier trop lourd : 10 Mo au maximum."));
     }
 
     @Override

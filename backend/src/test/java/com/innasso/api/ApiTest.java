@@ -6,6 +6,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
@@ -51,6 +52,8 @@ class ApiTest {
         r.add("spring.datasource.username", () -> DB_USER);
         r.add("spring.datasource.password", () -> DB_PASSWORD);
         r.add("innasso.jwt-secret", () -> "cle-de-test-uniquement-0123456789abcdef");
+        var files = java.nio.file.Files.createTempDirectory("innasso-test");
+        r.add("innasso.files-dir", files::toString);
         r.add("innasso.sms", () -> "test");
         r.add("innasso.admin-phone", () -> ADMIN);
         r.add("innasso.web-origins", () -> "https://site.example");
@@ -220,12 +223,12 @@ class ApiTest {
 
     @Test
     void recherchePubliqueParMetierEtDistance() {
-        var near = provider("NOUNOU", 13.520, 2.110, true);
-        var other = provider("NOUNOU", 13.560, 2.110, true); // environ 4,4 km plus loin
-        var all = get("/providers?category=NOUNOU&lat=13.52&lng=2.11", null).body();
+        var near = provider("NOUNOU", 13.400, 2.110, true);
+        var other = provider("NOUNOU", 13.440, 2.110, true); // environ 4,4 km plus loin
+        var all = get("/providers?category=NOUNOU&lat=13.40&lng=2.11", null).body();
         assertThat(all.get(0).get("id").asLong()).isEqualTo(near.id());
         assertThat(all.get(1).get("distanceKm").asDouble()).isBetween(4.0, 5.0);
-        var close = get("/providers?category=NOUNOU&lat=13.52&lng=2.11&maxKm=2", null).body();
+        var close = get("/providers?category=NOUNOU&lat=13.40&lng=2.11&maxKm=2", null).body();
         assertThat(find(close, near.id())).isNotNull();
         assertThat(find(close, other.id())).isNull();
         assertThat(get("/providers?maxKm=2", null).status()).isEqualTo(400);
@@ -302,6 +305,139 @@ class ApiTest {
         assertThat(get("/me", client).status()).isEqualTo(401);
     }
 
+    // --- Fichiers -----------------------------------------------------------
+
+    @Test
+    void photoDeDemandeSansPositionEtVisibleParLesBonsPrestataires() throws Exception {
+        var client = client();
+        var request = brakes(client);
+        var raw = withExif(photo(3000, 1500));
+        assertThat(new String(raw, StandardCharsets.ISO_8859_1)).contains("POSITION-GPS");
+        var id = upload("POST", "/requests/" + request + "/photos", client, raw, Map.of()).body().get("fileId").asString();
+
+        var bytes = download(id, client).body();
+        assertThat(new String(bytes, StandardCharsets.ISO_8859_1)).doesNotContain("Exif").doesNotContain("POSITION-GPS");
+        var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+        assertThat(List.of(image.getWidth(), image.getHeight())).containsExactly(800, 1600); // réduite et remise à l'endroit
+
+        var pro = mechanic();
+        assertThat(get("/requests/" + request + "/photos", pro).body()).hasSize(1);
+        assertThat(download(id, pro).statusCode()).isEqualTo(200);
+        assertThat(download(id, provider("MENUISIER", 13.52, 2.11, true)).statusCode()).isEqualTo(404);
+        assertThat(download(id, client()).statusCode()).isEqualTo(404);
+        assertThat(download(id, null).statusCode()).isEqualTo(404);
+
+        // Une fois un autre prestataire choisi, celui-ci perd l'accès et l'élu le garde.
+        var chosen = mechanic();
+        post("/requests/" + request + "/quotes", pro, Map.of("amount", 9000));
+        var quote = post("/requests/" + request + "/quotes", chosen, Map.of("amount", 8000)).id();
+        post("/quotes/" + quote + "/accept", client, null);
+        assertThat(download(id, pro).statusCode()).isEqualTo(404);
+        assertThat(download(id, chosen).statusCode()).isEqualTo(200);
+        assertThat(upload("POST", "/requests/" + request + "/photos", client, raw, Map.of()).status()).isEqualTo(409);
+    }
+
+    @Test
+    void justificatifsPrivesEtExigesPourLaValidation() {
+        var nanny = provider("NOUNOU", 13.52, 2.11, false);
+        var verify = "/admin/providers/" + nanny.id() + "/verification";
+        assertThat(upload("POST", "/me/provider/documents", nanny, photo(40, 30), Map.of("type", "ID_CARD", "consent", "false")).status()).isEqualTo(400);
+        var pdf = "%PDF-1.4 essai".getBytes(StandardCharsets.US_ASCII);
+        var file = document(nanny, "ID_CARD", pdf).body().get("fileId").asString();
+        var refused = post(verify, admin, Map.of("approved", true));
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(refused.body().get("detail").asString()).contains("justificatif de domicile", "référence");
+        assertThat(get("/me/provider", nanny).body().get("verificationStatus").asString()).isEqualTo("PENDING");
+
+        assertThat(download(file, null).statusCode()).isEqualTo(404);
+        assertThat(download(file, mechanic()).statusCode()).isEqualTo(404);
+        assertThat(download(file, client()).statusCode()).isEqualTo(404);
+        assertThat(get("/admin/providers/" + nanny.id() + "/documents", client()).status()).isEqualTo(403);
+        assertThat(download(file, nanny).statusCode()).isEqualTo(200);
+        var seen = download(file, admin);
+        assertThat(seen.body()).isEqualTo(pdf);
+        assertThat(seen.headers().firstValue("Content-Disposition").orElseThrow()).startsWith("attachment");
+        assertThat(seen.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(seen.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
+        assertThat(db.sql("SELECT count(*) FROM audit_logs WHERE action = 'DOCUMENT_VIEWED' AND new_values->>'file' = :f")
+                .param("f", file).query(Integer.class).single()).isEqualTo(1);
+
+        document(nanny, "PROOF_OF_ADDRESS", photo(40, 30));
+        document(nanny, "REFERENCE", photo(40, 30));
+        assertThat(post(verify, admin, Map.of("approved", true)).status()).isEqualTo(200);
+        var docs = get("/me/provider/documents", nanny).body();
+        assertThat(docs.get(0).get("status").asString()).isEqualTo("APPROVED");
+        assertThat(send("DELETE", "/me/provider/documents/" + docs.get(0).get("id").asLong(), nanny, null).status()).isEqualTo(404);
+    }
+
+    @Test
+    void dossierRefusePuisCorrige() {
+        var pro = provider("MECANICIEN", 13.52, 2.11, false);
+        var verify = "/admin/providers/" + pro.id() + "/verification";
+        document(pro, "ID_CARD", photo(40, 30));
+        assertThat(post(verify, admin, Map.of("approved", false, "reason", "Photo floue")).status()).isEqualTo(200);
+        var bad = get("/me/provider/documents", pro).body().get(0);
+        assertThat(bad.get("rejectionReason").asString()).isEqualTo("Photo floue");
+        assertThat(send("DELETE", "/me/provider/documents/" + bad.get("id").asLong(), pro, null).status()).isEqualTo(204);
+        assertThat(download(bad.get("fileId").asString(), pro).statusCode()).isEqualTo(404);
+        document(pro, "ID_CARD", photo(40, 30));
+        assertThat(post(verify, admin, Map.of("approved", true)).status()).isEqualTo(200);
+    }
+
+    @Test
+    void portraitEtRealisationsPublics() {
+        var pro = mechanic();
+        var first = upload("PUT", "/me/avatar", pro, photo(900, 900), Map.of()).body().get("fileId").asString();
+        var second = upload("PUT", "/me/avatar", pro, photo(50, 50), Map.of()).body().get("fileId").asString();
+        assertThat(download(first, null).statusCode()).isEqualTo(404); // l'ancien portrait est effacé
+        assertThat(download(second, null).statusCode()).isEqualTo(200);
+        var work = upload("POST", "/me/provider/portfolio", pro, photo(80, 60), Map.of("caption", "Freins avant")).body();
+        var shown = get("/providers/" + pro.id(), null).body();
+        assertThat(shown.get("avatarFileId").asString()).isEqualTo(second);
+        assertThat(shown.get("portfolio").get(0).get("caption").asString()).isEqualTo("Freins avant");
+        assertThat(send("DELETE", "/me/provider/portfolio/" + work.get("id").asLong(), mechanic(), null).status()).isEqualTo(404);
+        assertThat(send("DELETE", "/me/provider/portfolio/" + work.get("id").asLong(), pro, null).status()).isEqualTo(204);
+        assertThat(download(work.get("fileId").asString(), null).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void photosDeMessageEtDeSignalement() {
+        var client = client();
+        var pro = mechanic();
+        var booking = done(client, pro, pack(pro, 8000), 9);
+        var photo = upload("POST", booking + "/messages/photo", client, photo(40, 30), Map.of()).body().get("fileId").asString();
+        assertThat(get(booking + "/messages", pro).body().get(0).get("imageFileId").asString()).isEqualTo(photo);
+        assertThat(download(photo, pro).statusCode()).isEqualTo(200);
+        assertThat(download(photo, client()).statusCode()).isEqualTo(404);
+        assertThat(upload("POST", booking + "/messages/photo", client(), photo(40, 30), Map.of()).status()).isEqualTo(404);
+
+        var dispute = post(booking + "/disputes", client, Map.of("reason", "Le travail est mal fait")).id();
+        var proof = upload("POST", "/disputes/" + dispute + "/photos", client, photo(40, 30), Map.of()).body().get("fileId").asString();
+        assertThat(upload("POST", "/disputes/" + dispute + "/photos", pro, photo(40, 30), Map.of()).status()).isEqualTo(404);
+        assertThat(get("/admin/disputes/" + dispute + "/photos", admin).body().get(0).asString()).isEqualTo(proof);
+        assertThat(download(proof, admin).statusCode()).isEqualTo(200);
+        assertThat(download(proof, pro).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void fichiersRefuses() throws Exception {
+        var pro = mechanic();
+        var before = db.sql("SELECT count(*) FROM stored_files").query(Integer.class).single();
+        for (var bad : List.of("<svg onload='alert(1)'/>".getBytes(), "%PDF-1.4 essai".getBytes(), new byte[0],
+                java.util.Arrays.copyOf(photo(400, 300), 60), hugePng())) {
+            assertThat(upload("POST", "/me/provider/portfolio", pro, bad, Map.of()).status()).isEqualTo(400);
+        }
+        assertThat(upload("POST", "/me/provider/portfolio", pro, new byte[10_600_000], Map.of()).status()).isEqualTo(413);
+        assertThat(post("/me/provider/portfolio", pro, Map.of()).status()).isEqualTo(400);
+        assertThat(db.sql("SELECT count(*) FROM stored_files").query(Integer.class).single()).isEqualTo(before);
+        var request = brakes(client());
+        assertThat(upload("POST", "/requests/" + request + "/photos", client(), photo(40, 30), Map.of()).status()).isEqualTo(404);
+        var client = client();
+        var mine = brakes(client);
+        for (int i = 0; i < 5; i++) assertThat(upload("POST", "/requests/" + mine + "/photos", client, photo(40, 30), Map.of()).status()).isEqualTo(201);
+        assertThat(upload("POST", "/requests/" + mine + "/photos", client, photo(40, 30), Map.of()).status()).isEqualTo(409);
+    }
+
     // --- Actions simultanées ------------------------------------------------
 
     @Test
@@ -336,7 +472,11 @@ class ApiTest {
         assertThat(put("/me/provider", pro, profile(category)).status()).isEqualTo(200);
         var week = java.util.stream.IntStream.rangeClosed(1, 6).mapToObj(d -> Map.of("weekday", d, "startTime", "08:00", "endTime", "18:00")).toList();
         assertThat(put("/me/provider/availability", pro, Map.of("slots", week)).status()).isEqualTo(200);
-        if (approved) assertThat(post("/admin/providers/" + pro.id() + "/verification", admin, Map.of("approved", true)).status()).isEqualTo(200);
+        if (!approved) return pro;
+        for (var type : category.equals("NOUNOU") ? List.of("ID_CARD", "PROOF_OF_ADDRESS", "REFERENCE") : List.of("ID_CARD")) {
+            assertThat(document(pro, type, photo(40, 30)).status()).isEqualTo(201);
+        }
+        assertThat(post("/admin/providers/" + pro.id() + "/verification", admin, Map.of("approved", true)).status()).isEqualTo(200);
         return pro;
     }
 
@@ -405,17 +545,74 @@ class ApiTest {
         }
     }
 
+    private Reply document(User pro, String type, byte[] data) {
+        return upload("POST", "/me/provider/documents", pro, data, Map.of("type", type, "consent", "true"));
+    }
+
+    private static byte[] photo(int width, int height) {
+        try {
+            var out = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB), "jpg", out);
+            return out.toByteArray();
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Ajoute à un JPEG un bloc EXIF : orientation « tournée de 90° » et un texte témoin. */
+    private static byte[] withExif(byte[] jpeg) {
+        var exif = java.nio.ByteBuffer.allocate(6 + 8 + 2 + 12 + 4 + 12);
+        exif.put("Exif\0\0".getBytes()).put("MM".getBytes()).putShort((short) 42).putInt(8)
+                .putShort((short) 1).putShort((short) 0x0112).putShort((short) 3).putInt(1).putShort((short) 6).putShort((short) 0)
+                .putInt(0).put("POSITION-GPS".getBytes());
+        return java.nio.ByteBuffer.allocate(jpeg.length + exif.capacity() + 4).put(jpeg, 0, 2).putShort((short) 0xFFE1)
+                .putShort((short) (exif.capacity() + 2)).put(exif.array()).put(jpeg, 2, jpeg.length - 2).array();
+    }
+
+    /** En-tête PNG de quelques octets annonçant 60 000 x 60 000 pixels. */
+    private static byte[] hugePng() {
+        var header = java.nio.ByteBuffer.allocate(17).put("IHDR".getBytes()).putInt(60000).putInt(60000).put(new byte[] {8, 2, 0, 0, 0}).array();
+        var crc = new java.util.zip.CRC32();
+        crc.update(header);
+        return java.nio.ByteBuffer.allocate(33).put(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10}).putInt(13).put(header).putInt((int) crc.getValue()).array();
+    }
+
+    private Reply upload(String method, String path, User as, byte[] data, Map<String, String> fields) {
+        var out = new java.io.ByteArrayOutputStream();
+        fields.forEach((k, v) -> out.writeBytes(("--sep\r\nContent-Disposition: form-data; name=\"" + k + "\"\r\n\r\n" + v + "\r\n").getBytes()));
+        out.writeBytes("--sep\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../x.html\"\r\nContent-Type: text/html\r\n\r\n".getBytes());
+        out.writeBytes(data);
+        out.writeBytes("\r\n--sep--\r\n".getBytes());
+        return exchange(HttpRequest.newBuilder(uri(path)).header("Content-Type", "multipart/form-data; boundary=sep")
+                .method(method, HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())), as, method + " " + path);
+    }
+
+    private HttpResponse<byte[]> download(String file, User as) {
+        var b = HttpRequest.newBuilder(uri("/files/" + file));
+        if (as != null) b.header("Authorization", "Bearer " + as.token());
+        try {
+            return http.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
+        } catch (java.io.IOException | InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private URI uri(String path) { return URI.create("http://localhost:" + port + "/api/v1" + path); }
+
     private Reply get(String path, User as) { return send("GET", path, as, null); }
     private Reply post(String path, User as, Object body) { return send("POST", path, as, body); }
     private Reply put(String path, User as, Object body) { return send("PUT", path, as, body); }
 
     private Reply send(String method, String path, User as, Object body) {
-        var b = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1" + path)).header("Content-Type", "application/json")
-                .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        return exchange(HttpRequest.newBuilder(uri(path)).header("Content-Type", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))), as, method + " " + path);
+    }
+
+    private Reply exchange(HttpRequest.Builder b, User as, String what) {
         if (as != null) b.header("Authorization", "Bearer " + as.token());
         try {
             var r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(r.statusCode()).as(method + " " + path + " : " + r.body()).isLessThan(500);
+            assertThat(r.statusCode()).as(what + " : " + r.body()).isLessThan(500);
             return new Reply(r.statusCode(), r.body().isEmpty() ? null : json.readTree(r.body()));
         } catch (java.io.IOException | InterruptedException e) {
             throw new IllegalStateException(e);

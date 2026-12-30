@@ -12,6 +12,7 @@ import jakarta.validation.constraints.Size;
 import java.security.Principal;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -31,13 +32,13 @@ import org.springframework.web.bind.annotation.RestController;
 class BookingController {
     record BookingCreate(@NotNull Long packageId, @NotNull @Future OffsetDateTime start, @NotNull ServiceMode serviceMode,
                          @Size(max = 300) String address, @Size(max = 100) String district) {}
-    record BookingView(long id, String title, long clientId, String clientName, long providerId, String providerName,
+    record BookingView(long id, Long requestId, String title, long clientId, String clientName, long providerId, String providerName,
                        String serviceMode, String address, String district, OffsetDateTime scheduledStart, OffsetDateTime scheduledEnd,
                        long finalAmount, String status, OffsetDateTime startedAt, OffsetDateTime completedAt,
                        String paymentStatus, String paymentMethod, boolean disputed, boolean reviewed) {}
     record Reason(@NotBlank @Size(max = 500) String reason) {}
     record MessageCreate(@NotBlank @Size(max = 2000) String content) {}
-    record MessageView(long id, long senderId, String content, OffsetDateTime createdAt, boolean isRead) {}
+    record MessageView(long id, long senderId, String content, UUID imageFileId, OffsetDateTime createdAt, boolean isRead) {}
     record ReviewCreate(@NotNull @Min(1) @Max(5) Integer rating, @Size(max = 2000) String comment) {}
     record DisputeCreate(@NotBlank @Size(max = 100) String reason, @Size(max = 4000) String description) {}
 
@@ -47,7 +48,7 @@ class BookingController {
     private record Pack(long id, long providerId, String name, long price, int durationMinutes) {}
 
     private static final String VIEW = """
-            SELECT b.id, b.title, b.client_id, c.first_name || ' ' || c.last_name AS client_name,
+            SELECT b.id, b.request_id, b.title, b.client_id, c.first_name || ' ' || c.last_name AS client_name,
                    b.provider_id, p.first_name || ' ' || p.last_name AS provider_name, b.service_mode,
                    CASE WHEN b.service_mode = 'AT_WORKSHOP' THEN p.address ELSE b.address END AS address,
                    CASE WHEN b.service_mode = 'AT_WORKSHOP' THEN p.district ELSE b.district END AS district,
@@ -160,7 +161,7 @@ class BookingController {
     List<MessageView> messages(Principal me, @PathVariable long id, @RequestParam(defaultValue = "0") long after) {
         get(me, id);
         var list = db.sql("""
-                SELECT * FROM (SELECT id, sender_id, content, created_at, is_read FROM messages
+                SELECT * FROM (SELECT id, sender_id, content, image_file_id, created_at, is_read FROM messages
                                WHERE booking_id = :b AND id > :after ORDER BY id DESC LIMIT 200) m ORDER BY id""")
                 .param("b", id).param("after", after).query(MessageView.class).list();
         db.sql("UPDATE messages SET is_read = TRUE WHERE booking_id = :b AND recipient_id = :me AND NOT is_read")

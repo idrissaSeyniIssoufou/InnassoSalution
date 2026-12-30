@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <title>Aperçu de l’application InnassoSolution</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="icone.png" />
+    <style>
+      @font-face { font-family: Titillium; src: url(titillium-400.woff2); }
+      @font-face { font-family: Titillium; font-weight: 700; src: url(titillium-700.woff2); }
+      * { box-sizing: border-box; margin: 0; }
+      body { background: #f1f5f7; color: #01152f; font: 17px/1.45 Titillium, system-ui, sans-serif; }
+      header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding: 14px 40px; background: #fff; border-bottom: 1px solid #d5dee4; }
+      header img { width: 120px; }
+      h1 { font-size: 24px; }
+      code { background: #dcebeb; padding: 2px 8px; border-radius: 6px; }
+      main { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px 80px; padding: 24px; }
+      section { width: 390px; max-width: 100%; }
+      h2 { margin-bottom: 10px; font-size: 20px; text-align: center; }
+      iframe { display: block; width: 100%; height: min(844px, max(620px, calc(100vh - 190px))); border: 8px solid #01152f; border-radius: 34px; background: #fff; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <img src="logo.png" alt="Groupe Innasso Solution" />
+      <div>
+        <h1>Aperçu de l’application mobile</h1>
+        <p>Codes de connexion : <code>docker compose logs api --tail 20</code></p>
+      </div>
+    </header>
+    <main>
+      <section>
+        <h2>Téléphone du client</h2>
+        <iframe src="http://localhost:4401" title="Téléphone du client" allow="geolocation; camera"></iframe>
+      </section>
+      <section>
+        <h2>Téléphone du prestataire</h2>
+        <iframe src="http://localhost:4402" title="Téléphone du prestataire" allow="geolocation; camera"></iframe>
+      </section>
+    </main>
+  </body>
+</html>

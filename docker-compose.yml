@@ -22,11 +22,20 @@ services:
       INNASSO_JWT_SECRET: developpement-seulement-a-remplacer-0123456789
       INNASSO_SMS: log
       INNASSO_ADMIN_PHONE: "+22790000000"
-      INNASSO_WEB_ORIGINS: http://localhost:4200,http://localhost:4300
+      INNASSO_WEB_ORIGINS: http://localhost:4200,http://localhost:4300,http://localhost:4401,http://localhost:4402
     ports: ["127.0.0.1:8080:8080"]
     volumes: ["files:/files"]
     depends_on:
       db: { condition: service_healthy }
+  # L'application mobile dans un navigateur : http://localhost:4400
+  apercu:
+    image: caddy:2-alpine
+    ports: ["127.0.0.1:4400-4402:4400-4402"]
+    volumes:
+      - ./apercu-mobile/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./apercu-mobile/app:/srv/app:ro
+      - ./apercu-mobile/page:/srv/page:ro
+    depends_on: [api]
 volumes:
   db:
   files:

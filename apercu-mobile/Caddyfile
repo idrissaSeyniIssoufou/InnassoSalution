@@ -1,0 +1,22 @@
+{
+	auto_https off
+	admin off
+}
+(app) {
+	root * /srv/app
+	encode gzip
+	header Cache-Control no-cache
+	file_server
+}
+:4400 {
+	root * /srv/page
+	header Cache-Control no-cache
+	file_server
+}
+# Deux adresses pour deux comptes connectés en même temps.
+:4401 {
+	import app
+}
+:4402 {
+	import app
+}

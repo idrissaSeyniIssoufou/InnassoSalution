@@ -6,3 +6,4 @@ Projet sur les offres des services de proximité ...
 - `site/` : le site pour les clients et les prestataires (Angular).
 - `backoffice/` : l'administration de la plateforme (Angular).
 - `deploiement/` : l'installation sur un serveur.
+- `apercu-mobile/` : l'application mobile à essayer dans un navigateur.

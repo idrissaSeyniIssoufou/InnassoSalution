@@ -1,0 +1,5 @@
+# Période d'essai : un mot de passe commun, et pas de référencement.
+header X-Robots-Tag noindex
+basic_auth {
+	essai {$ESSAI_MOT_DE_PASSE}
+}

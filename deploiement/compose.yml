@@ -1,0 +1,55 @@
+# Installation sur un serveur. Les réglages sont dans .env, créé par installer.sh.
+name: innasso
+x-journal: &journal
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+services:
+  db:
+    image: postgis/postgis:16-3.5
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: innasso
+      POSTGRES_USER: innasso
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Lancer installer.sh}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U innasso"]
+      interval: 5s
+      retries: 30
+    logging: *journal
+
+  api:
+    build: ../backend
+    restart: unless-stopped
+    environment:
+      INNASSO_DB_URL: jdbc:postgresql://db:5432/innasso
+      INNASSO_DB_USER: innasso
+      INNASSO_DB_PASSWORD: ${DB_PASSWORD}
+      INNASSO_JWT_SECRET: ${JWT_SECRET:?Lancer installer.sh}
+      INNASSO_SMS: ${SMS:?}
+      INNASSO_ADMIN_PHONE: ${ADMIN_PHONE:?}
+      INNASSO_WEB_ORIGINS: https://${DOMAINE},https://admin.${DOMAINE}
+    volumes: ["files:/files"]
+    depends_on:
+      db: { condition: service_healthy }
+    logging: *journal
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploiement/Dockerfile
+    restart: unless-stopped
+    environment:
+      DOMAINE: ${DOMAINE:?Lancer installer.sh}
+      ACCES: ${ACCES:?}
+      ESSAI_MOT_DE_PASSE: ${ESSAI_MOT_DE_PASSE:-}
+    ports: ["80:80", "443:443"]
+    volumes: ["certificats:/data"]
+    depends_on: [api]
+    logging: *journal
+
+volumes:
+  db:
+  files:
+  certificats:

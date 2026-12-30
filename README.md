@@ -5,3 +5,4 @@ Projet sur les offres des services de proximité ...
 - `mobile/` : l'application des clients et des prestataires (Flutter).
 - `site/` : le site pour les clients et les prestataires (Angular).
 - `backoffice/` : l'administration de la plateforme (Angular).
+- `deploiement/` : l'installation sur un serveur.

@@ -1,0 +1,8 @@
+*
+!site
+!backoffice
+!deploiement/Caddyfile
+!deploiement/acces-*.caddy
+**/node_modules
+**/dist
+**/.angular

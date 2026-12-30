@@ -567,11 +567,7 @@ class _RequestFormState extends State<RequestForm> {
               _title,
               required: true,
               max: 200,
-              hint: nanny
-                  ? 'Garde le mercredi'
-                  : widget.category.code == 'MENUISIER'
-                  ? 'Table et six chaises'
-                  : 'Freins, Toyota Corolla',
+              hint: const {'NOUNOU': 'Garde le mercredi', 'MENUISIER': 'Table et six chaises', 'MECANICIEN': 'Freins, Toyota Corolla'}[widget.category.code],
             ),
             Input('Expliquez', _description, required: true, lines: 3, max: 4000),
             for (final f in widget.category.fields) _field(f),

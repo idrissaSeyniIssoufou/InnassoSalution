@@ -87,8 +87,8 @@ class FileController {
         var admin = me.role().equals("ADMIN");
         return switch (f.kind()) {
             case "DOCUMENT", "DISPUTE" -> admin;
-            case "MESSAGE" -> db.sql("SELECT count(*) FROM messages WHERE image_file_id = :f AND recipient_id = :me")
-                    .param("f", f.id()).param("me", me.id()).query(Integer.class).single() > 0;
+            case "MESSAGE" -> db.sql("SELECT count(*) FROM messages WHERE image_file_id = :f AND (recipient_id = :me OR (:admin AND booking_id IN (SELECT booking_id FROM disputes)))")
+                    .param("f", f.id()).param("me", me.id()).param("admin", admin).query(Integer.class).single() > 0; // l'administration, en cas de litige seulement
             case "REQUEST" -> admin || seesRequest(me.id(),
                     db.sql("SELECT request_id FROM request_attachments WHERE file_id = :f").param("f", f.id()).query(Long.class).single());
             default -> false;

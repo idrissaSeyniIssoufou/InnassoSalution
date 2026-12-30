@@ -59,12 +59,16 @@ Un autre serveur : `INNASSO_TEST_DB_SERVER`, `INNASSO_TEST_DB_USER`, `INNASSO_TE
 - Fichiers : JPEG ou PNG, et PDF pour les justificatifs, 10 Mo au plus. Les images sont réencodées, ce qui retire leur position GPS. Les PDF sont gardés tels quels.
 - Portraits et réalisations sont publics. Un justificatif n'est lisible que par son propriétaire et l'administration, et chaque lecture par un administrateur est journalisée.
 - Un prestataire n'est validé que si les pièces de son niveau sont présentes : identité ; plus domicile et référence (renforcé) ; plus diplôme ou attestation (professionnel).
+- Une question du catalogue retirée, ou dont le type change, est archivée : les anciennes réponses restent lisibles.
+- Changer le niveau d'un métier ne remet pas en cause les prestataires déjà validés ; il vaut pour les prochains dossiers.
+- L'administration lit les messages d'une mission seulement si un problème y a été signalé, et chaque lecture est journalisée.
+- Une demande sans réponse peut être relancée une fois par jour.
 - Un litige ouvert bloque le paiement mobile money.
 - Un remboursement après confirmation est refusé par la base : la règle reste à définir.
 
 ## Pas encore fait
 
 Passerelle SMS, agrégateur mobile money, notifications push,
-suppression de compte, gestion du catalogue et indicateurs du back-office, limite globale d'envoi des SMS.
+suppression de compte, limite globale d'envoi des SMS.
 Les fichiers sont sur le disque du serveur ; pour plusieurs serveurs, passer `FileStore` à un stockage compatible S3.
 Les tables des fonctions V2 (favoris, abonnements, mises en avant) existent, sans API.

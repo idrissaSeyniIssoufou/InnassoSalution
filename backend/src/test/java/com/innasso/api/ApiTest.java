@@ -449,6 +449,133 @@ class ApiTest {
         assertThat(upload("POST", "/requests/" + mine + "/photos", client, photo(40, 30), Map.of()).status()).isEqualTo(409);
     }
 
+    // --- Back-office --------------------------------------------------------
+
+    @Test
+    void backOfficeReserveAuxAdministrateurs() {
+        for (var path : List.of("/admin/users", "/admin/activity", "/admin/finance", "/admin/transactions", "/admin/indicators", "/admin/categories")) {
+            assertThat(get(path, client()).status()).as(path).isEqualTo(403);
+            assertThat(get(path, null).status()).as(path).isEqualTo(401);
+            assertThat(get(path, admin).status()).as(path).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void rechercheDesUtilisateurs() {
+        var client = client();
+        var found = get("/admin/users?role=CLIENT&status=ACTIVE&q=" + client.phone().substring(4), admin).body().get("items");
+        assertThat(found).hasSize(1);
+        assertThat(found.get(0).get("missionsCount").asInt()).isZero();
+        assertThat(get("/admin/users?role=PROVIDER&q=" + client.phone().substring(4), admin).body().get("items")).isEmpty();
+        assertThat(get("/admin/users?page=-1", admin).status()).isEqualTo(400);
+    }
+
+    @Test
+    void suiviDesDemandesEtRelance() {
+        var pro = mechanic();
+        var client = client();
+        var request = brakes(client);
+        assertThat(stage(request)).isEqualTo("NO_QUOTE");
+        db.sql("UPDATE service_requests SET created_at = now() - interval '3 days' WHERE id = :id").param("id", request).update();
+        assertThat(get("/admin/activity", admin).body().get("waiting").asInt()).isPositive();
+
+        assertThat(post("/admin/requests/" + request + "/reminder", admin, null).body().get("notified").asInt()).isPositive();
+        assertThat(get("/notifications", pro).body().toString()).contains("Un client attend votre devis");
+        assertThat(post("/admin/requests/" + request + "/reminder", admin, null).status()).isEqualTo(409);
+
+        var quote = post("/requests/" + request + "/quotes", pro, Map.of("amount", 20000)).id();
+        assertThat(stage(request)).isEqualTo("QUOTED");
+        var booking = post("/quotes/" + quote + "/accept", client, null).id();
+        assertThat(stage(request)).isEqualTo("SCHEDULED");
+        for (var query : List.of("request=" + request, "booking=" + booking)) {
+            var detail = get("/admin/activity/detail?" + query, admin).body();
+            assertThat(detail.get("info").get("amount").asLong()).isEqualTo(20000);
+            assertThat(detail.get("fields").get("Marque et modèle").asString()).isEqualTo("Toyota Corolla");
+            assertThat(detail.get("quotes")).hasSize(1);
+        }
+        assertThat(get("/admin/activity/detail", admin).status()).isEqualTo(404);
+    }
+
+    @Test
+    void litigeExamineAvecSesMessages() {
+        var client = client();
+        var pro = mechanic();
+        var booking = done(client, pro, pack(pro, 9000), 11);
+        var photo = upload("POST", booking + "/messages/photo", client, photo(40, 30), Map.of()).body().get("fileId").asString();
+        assertThat(get("/admin" + booking + "/messages", admin).status()).isEqualTo(404); // pas de litige, pas de lecture
+        assertThat(download(photo, admin).statusCode()).isEqualTo(404);
+
+        var dispute = post(booking + "/disputes", client, Map.of("reason", "Le travail est mal fait")).id();
+        assertThat(get("/admin" + booking + "/messages", admin).body()).hasSize(1);
+        assertThat(download(photo, admin).statusCode()).isEqualTo(200);
+        assertThat(db.sql("SELECT count(*) FROM audit_logs WHERE action = 'MESSAGES_VIEWED' AND entity_id = :b")
+                .param("b", Long.valueOf(booking.substring("/bookings/".length()))).query(Integer.class).single()).isEqualTo(1);
+        assertThat(post("/admin/disputes/" + dispute + "/review", admin, null).status()).isEqualTo(200);
+        assertThat(post("/admin/disputes/" + dispute + "/review", admin, null).status()).isEqualTo(409);
+        var row = find(get("/admin/disputes/open", admin).body(), dispute);
+        assertThat(row.get("status").asString()).isEqualTo("UNDER_REVIEW");
+        assertThat(row.get("amount").asLong()).isEqualTo(9000);
+    }
+
+    @Test
+    void financesEtIndicateurs() {
+        var before = get("/admin/finance", admin).body();
+        var client = client();
+        var pro = mechanic();
+        var booking = done(client, pro, pack(pro, 10000), 8);
+        post(booking + "/payment", client, Map.of("method", "CASH"));
+        post(booking + "/payment/cash-receipt", pro, Map.of("received", true));
+        post(booking + "/review", client, Map.of("rating", 5));
+
+        var after = get("/admin/finance", admin).body();
+        assertThat(after.get("volume").asLong() - before.get("volume").asLong()).isEqualTo(10000);
+        assertThat(after.get("commissions").asLong() - before.get("commissions").asLong()).isEqualTo(1500);
+        assertThat(get("/admin/transactions", admin).body().get("items").get(0).get("providerAmount").asLong()).isEqualTo(8500);
+        for (var period : List.of("WEEKS", "MONTH", "YEAR")) {
+            var i = get("/admin/indicators?period=" + period, admin).body();
+            var points = i.get("points");
+            if (period.equals("WEEKS")) assertThat(points).hasSize(8);
+            assertThat(points.get(points.size() - 1).get("missions").asInt()).as(period).isPositive();
+            assertThat(i.get("figures").get("rating").asDouble()).isPositive();
+            assertThat(i.get("trades").get(0).get("name").asString()).isEqualTo("Mécanicien");
+        }
+    }
+
+    @Test
+    void catalogueModifiableSansPerdreLesAnciennesReponses() {
+        var family = get("/admin/categories", admin).body().get("families").get(1).get("id").asLong();
+        var question = Map.of("label", "Type de panne", "type", "SELECT", "required", true, "options", List.of("Fuite", "Bouchon"));
+        assertThat(post("/admin/categories", admin, trade("Plombier", family, false, List.of(Map.of("label", "X", "type", "SELECT", "required", true)))).status()).isEqualTo(400);
+        var id = post("/admin/categories", admin, trade("Plombier", family, false, List.of(question))).id();
+        assertThat(post("/admin/categories", admin, trade("plombier", family, false, List.of())).status()).isEqualTo(409);
+        assertThat(get("/categories", null).body()).hasSize(3); // encore fermé
+
+        var field = field(id).get("id").asLong();
+        assertThat(put("/admin/categories/" + id, admin, trade("Plombier", family, true, List.of(Map.of("id", field, "label", "Panne", "type", "SELECT",
+                "required", true, "options", List.of("Fuite", "Autre"))))).status()).isEqualTo(200);
+        assertThat(field(id).get("id").asLong()).isEqualTo(field);
+        assertThat(get("/categories", null).body()).hasSize(4);
+        var request = post("/requests", client(), request("PLOMBIER", Map.of(Long.toString(field), "Autre"))).id();
+
+        // Un changement de type archive l'ancienne question : la réponse déjà donnée reste lisible.
+        assertThat(put("/admin/categories/" + id, admin, trade("Plombier", family, false, List.of(Map.of("id", field, "label", "Panne", "type", "TEXT", "required", false)))).status()).isEqualTo(200);
+        assertThat(field(id).get("id").asLong()).isNotEqualTo(field);
+        assertThat(get("/admin/activity/detail?request=" + request, admin).body().get("fields").get("Panne").asString()).isEqualTo("Autre");
+        assertThat(get("/categories", null).body()).hasSize(3);
+        assertThat(post("/requests", client(), request("PLOMBIER", Map.of())).status()).isEqualTo(400);
+    }
+
+    private static Map<String, Object> trade(String name, long family, boolean active, List<Map<String, Object>> fields) {
+        return Map.of("name", name, "description", "Eau et sanitaires", "familyId", family, "verificationLevel", "STANDARD", "active", active, "fields", fields);
+    }
+
+    private JsonNode field(long trade) { return find(get("/admin/categories", admin).body().get("trades"), trade).get("fields").get(0); }
+
+    private String stage(long request) {
+        for (var n : get("/admin/activity", admin).body().get("items")) if (n.get("requestId").asLong(0) == request) return n.get("stage").asString();
+        return null;
+    }
+
     // --- Actions simultanées ------------------------------------------------
 
     @Test

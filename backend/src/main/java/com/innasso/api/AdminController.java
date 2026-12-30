@@ -30,11 +30,16 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/admin")
 @ResponseStatus(HttpStatus.OK)
 class AdminController {
-    record PendingProvider(long id, String firstName, String lastName, String phone, String headline, String verificationLevel,
-                           String categories, OffsetDateTime createdAt) {}
+    /** missing : pièces qui manquent encore au dossier. */
+    record PendingProvider(long id, String firstName, String lastName, String phone, String headline, String bio, Integer experienceYears, String district,
+                           String city, String verificationLevel, String categories, OffsetDateTime createdAt, List<String> missing) {}
+    private record PendingRow(long id, String firstName, String lastName, String phone, String headline, String bio, Integer experienceYears, String district,
+                              String city, String verificationLevel, String categories, OffsetDateTime createdAt) {}
     record PendingPayment(long id, String reference, long amount, String title, String clientName, String clientPhone, OffsetDateTime createdAt) {}
-    record PendingWithdrawal(long id, long amount, String mobileMoneyPhone, String providerName, OffsetDateTime requestedAt) {}
-    record OpenDispute(long id, long bookingId, String title, String reason, String description, String openedBy, OffsetDateTime openedAt) {}
+    record PendingWithdrawal(long id, long amount, String mobileMoneyPhone, String providerName, long balance, OffsetDateTime requestedAt) {}
+    record OpenDispute(long id, long bookingId, String title, String reason, String description, String openedBy, OffsetDateTime openedAt, String status,
+                       String clientName, String clientPhone, String providerName, String providerPhone, long amount, String bookingStatus,
+                       String paymentMethod, String paymentStatus, int photosCount) {}
 
     /** reason est obligatoire en cas de refus ou de suspension. */
     record Decision(@NotNull Boolean approved, @Size(max = 500) String reason) {}
@@ -54,11 +59,14 @@ class AdminController {
     @GetMapping("/providers/pending")
     List<PendingProvider> pendingProviders() {
         return db.sql("""
-                SELECT u.id, u.first_name, u.last_name, u.phone, p.headline, p.verification_level, p.created_at,
+                SELECT u.id, u.first_name, u.last_name, u.phone, p.headline, p.bio, p.experience_years, u.district, u.city, p.verification_level, p.created_at,
                        (SELECT string_agg(c.name, ', ' ORDER BY c.name) FROM provider_categories pc JOIN service_categories c ON c.id = pc.category_id
                         WHERE pc.provider_id = u.id) AS categories
                 FROM provider_profiles p JOIN users u ON u.id = p.user_id WHERE p.verification_status = 'PENDING' ORDER BY p.id LIMIT 100""")
-                .query(PendingProvider.class).list();
+                .query(PendingRow.class).list().stream()
+                .map(p -> new PendingProvider(p.id(), p.firstName(), p.lastName(), p.phone(), p.headline(), p.bio(), p.experienceYears(), p.district(), p.city(),
+                        p.verificationLevel(), p.categories(), p.createdAt(), missingDocuments(p.id())))
+                .toList();
     }
 
     @GetMapping("/providers/{id}/documents")
@@ -75,7 +83,8 @@ class AdminController {
                 .param("s", d.approved() ? "APPROVED" : "REJECTED").param("r", d.approved() ? null : d.reason()).param("id", id).update() == 0) {
             throw ApiException.conflict("Ce dossier n'est plus en attente.");
         }
-        if (d.approved()) requireDocuments(id);
+        var missing = d.approved() ? missingDocuments(id) : List.<String>of();
+        if (!missing.isEmpty()) throw ApiException.conflict("Dossier incomplet : " + String.join(", ", missing) + ".");
         db.sql("""
                 UPDATE provider_documents SET status = :s, rejection_reason = :r, reviewed_by = :me, reviewed_at = now()
                 WHERE provider_id = :id AND status = 'PENDING'""")
@@ -134,7 +143,7 @@ class AdminController {
     @GetMapping("/withdrawals/pending")
     List<PendingWithdrawal> pendingWithdrawals() {
         return db.sql("""
-                SELECT r.id, r.amount, r.mobile_money_phone, u.first_name || ' ' || u.last_name AS provider_name, r.requested_at
+                SELECT r.id, r.amount, r.mobile_money_phone, u.first_name || ' ' || u.last_name AS provider_name, w.balance, r.requested_at
                 FROM withdrawals r JOIN wallets w ON w.id = r.wallet_id JOIN users u ON u.id = w.provider_id
                 WHERE r.status = 'REQUESTED' ORDER BY r.id LIMIT 100""").query(PendingWithdrawal.class).list();
     }
@@ -155,14 +164,30 @@ class AdminController {
     @GetMapping("/disputes/open")
     List<OpenDispute> openDisputes() {
         return db.sql("""
-                SELECT d.id, d.booking_id, b.title, d.reason, d.description, u.first_name || ' ' || u.last_name AS opened_by, d.opened_at
+                SELECT d.id, d.booking_id, b.title, d.reason, d.description, u.first_name || ' ' || u.last_name AS opened_by, d.opened_at, d.status,
+                       k.first_name || ' ' || k.last_name AS client_name, k.phone AS client_phone,
+                       p.first_name || ' ' || p.last_name AS provider_name, p.phone AS provider_phone, b.final_amount AS amount, b.status AS booking_status,
+                       t.payment_method, t.status AS payment_status, (SELECT count(*) FROM dispute_attachments a WHERE a.dispute_id = d.id) AS photos_count
                 FROM disputes d JOIN bookings b ON b.id = d.booking_id JOIN users u ON u.id = d.opened_by
+                JOIN users k ON k.id = b.client_id JOIN users p ON p.id = b.provider_id
+                LEFT JOIN LATERAL (SELECT payment_method, status FROM transactions WHERE booking_id = b.id ORDER BY id DESC LIMIT 1) t ON TRUE
                 WHERE d.status IN ('OPEN','UNDER_REVIEW') ORDER BY d.id LIMIT 100""").query(OpenDispute.class).list();
     }
 
     @GetMapping("/disputes/{id}/photos")
     List<UUID> disputePhotos(@PathVariable long id) {
         return db.sql("SELECT file_id FROM dispute_attachments WHERE dispute_id = :id ORDER BY id").param("id", id).query(UUID.class).list();
+    }
+
+    /** Un administrateur prend le litige en charge. */
+    @PostMapping("/disputes/{id}/review")
+    @Transactional
+    void review(Principal me, @PathVariable long id) {
+        if (db.sql("UPDATE disputes SET status = 'UNDER_REVIEW', handled_by = :me WHERE id = :id AND status = 'OPEN'")
+                .param("me", Long.valueOf(me.getName())).param("id", id).update() == 0) {
+            throw ApiException.conflict("Ce litige est déjà pris en charge.");
+        }
+        audit(me, "DISPUTE_UNDER_REVIEW", "disputes", id, null);
     }
 
     @PostMapping("/disputes/{id}/resolution")
@@ -189,7 +214,7 @@ class AdminController {
     }
 
     /** Pièces exigées par niveau (cahier des charges, 6.3), cumulées si les métiers relèvent de plusieurs niveaux. */
-    private void requireDocuments(long provider) {
+    private List<String> missingDocuments(long provider) {
         var levels = db.sql("SELECT DISTINCT c.verification_level FROM provider_categories pc JOIN service_categories c ON c.id = pc.category_id WHERE pc.provider_id = :p")
                 .param("p", provider).query(String.class).list();
         var given = db.sql("SELECT DISTINCT document_type FROM provider_documents WHERE provider_id = :p AND status <> 'REJECTED'")
@@ -201,7 +226,7 @@ class AdminController {
             if (!given.contains("REFERENCE")) missing.add("référence");
         }
         if (levels.contains("PROFESSIONAL") && !given.contains("DIPLOMA") && !given.contains("CERTIFICATE")) missing.add("diplôme ou attestation");
-        if (!missing.isEmpty()) throw ApiException.conflict("Dossier incomplet : " + String.join(", ", missing) + ".");
+        return missing;
     }
 
     private static void requireReason(Decision d) {

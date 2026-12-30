@@ -773,15 +773,21 @@ class _PackageFormState extends State<_PackageForm> {
           if (widget.trades.length > 1)
             Labeled(
               'Métier',
-              Choices(values: widget.trades, label: (t) => toTradeName(t), selected: (t) => t == _trade, onTap: (t) => setState(() => _trade = t)),
+              Load<List<Category>>(
+                load: () async => listOf(await context.api.get('/categories'), Category.new),
+                builder: (context, all, _) => Choices(
+                  values: widget.trades,
+                  label: (t) => all.where((c) => c.code == t).firstOrNull?.name ?? t,
+                  selected: (t) => t == _trade,
+                  onTap: (t) => setState(() => _trade = t),
+                ),
+              ),
             ),
         ],
       ),
     ),
   );
 }
-
-String toTradeName(String code) => const {'MECANICIEN': 'Mécanicien', 'MENUISIER': 'Menuisier', 'NOUNOU': 'Nounou'}[code] ?? code;
 
 class PortfolioScreen extends StatelessWidget {
   const PortfolioScreen({super.key});

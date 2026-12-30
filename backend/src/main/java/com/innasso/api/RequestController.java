@@ -97,7 +97,7 @@ class RequestController {
         var categoryId = db.sql("SELECT id FROM service_categories WHERE code = :c AND parent_id IS NOT NULL AND is_active")
                 .param("c", r.category()).query(Long.class).optional().orElseThrow(() -> ApiException.invalid("Métier inconnu."));
         var values = r.fields() == null ? Map.<Long, String>of() : r.fields();
-        var rules = db.sql("SELECT id, label, field_type, is_required, options::text AS options FROM category_fields WHERE category_id = :c")
+        var rules = db.sql("SELECT id, label, field_type, is_required, options::text AS options FROM category_fields WHERE category_id = :c AND is_active")
                 .param("c", categoryId).query(FieldRule.class).list();
         if (!rules.stream().map(FieldRule::id).toList().containsAll(values.keySet())) {
             throw ApiException.invalid("Une information ne correspond pas à ce métier.");

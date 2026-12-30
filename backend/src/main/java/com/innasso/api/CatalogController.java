@@ -26,7 +26,7 @@ class CatalogController {
 
     @GetMapping("/api/v1/categories")
     List<Category> categories() {
-        var fields = db.sql("SELECT id, category_id, label, field_type, is_required, options::text AS options FROM category_fields ORDER BY sort_order, id")
+        var fields = db.sql("SELECT id, category_id, label, field_type, is_required, options::text AS options FROM category_fields WHERE is_active ORDER BY sort_order, id")
                 .query(FieldRow.class).list().stream().collect(Collectors.groupingBy(FieldRow::categoryId));
         return db.sql("""
                 SELECT c.id, c.code, c.name, c.description, p.name AS family, c.verification_level

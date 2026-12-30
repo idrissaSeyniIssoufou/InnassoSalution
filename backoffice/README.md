@@ -15,7 +15,7 @@ npm install
 npm start
 ```
 
-Ouvrir http://localhost:4200 et se connecter avec le numéro administrateur de développement,
+Ouvrir http://localhost:4300 et se connecter avec le numéro administrateur de développement,
 `+22790000000`. Le code SMS s'écrit dans le journal de l'API.
 
 ## Vérifier

@@ -1,0 +1,54 @@
+.box {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  height: max(480px, calc(100vh - 300px));
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  overflow: hidden;
+}
+nav {
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  background: var(--ground);
+}
+nav a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
+}
+nav a.on {
+  background: #fff;
+  box-shadow: inset 4px 0 var(--teal);
+}
+nav strong {
+  display: block;
+}
+.pane {
+  padding: 24px;
+}
+.back {
+  display: none;
+}
+@media (max-width: 900px) {
+  .box {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .box:not(.open) app-chat {
+    display: none;
+  }
+  .box.open {
+    height: calc(100vh - 260px);
+    min-height: 420px;
+  }
+  .box.open nav {
+    display: none;
+  }
+  .back {
+    display: block;
+  }
+}
